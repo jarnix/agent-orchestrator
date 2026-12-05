@@ -100,6 +100,23 @@ describe("nearLimitNudge", () => {
 		expect(nearLimitNudge(summary({}, { windowUsedMinutes: 360 }), null, NOW)).toBeNull();
 	});
 
+	it("never says agents pause at the limit while they run on usage credits past it", () => {
+		// BillingSummary.credits: Continue on credits on, credits left. The control
+		// plane keeps the sessions running past the limit, so neither the urgent
+		// strip ("your agents pause if they reach the limit") nor the full one
+		// ("Cloud agents are paused until"), which cannot be dismissed, is true.
+		const credits = { enabled: true, balance: 10, balanceMinutes: 600, pendingMinutes: 0, overflowEnabled: true, low: false };
+		const onCredits = (usage: Partial<NonNullable<CloudCpBillingSummary["usage"]>>, extra: Partial<typeof credits> = {}) =>
+			({ ...summary({}, usage), credits: { ...credits, ...extra } }) as CloudCpBillingSummary;
+		expect(nearLimitNudge(onCredits({ windowUsedMinutes: 330 }), CONFIG, NOW)).toMatchObject({ level: "warn", percent: 91 });
+		expect(nearLimitNudge(onCredits({ windowUsedMinutes: 400 }), CONFIG, NOW)).toMatchObject({ level: "warn", percent: 100 });
+		expect(nearLimitNudge(onCredits({ windowUsedMinutes: 200 }), CONFIG, NOW)).toBeNull();
+		// Credits used up, or Continue on credits off: sessions pause at the limit as before.
+		expect(nearLimitNudge(onCredits({ windowUsedMinutes: 360 }, { balanceMinutes: 0 }), CONFIG, NOW)).toMatchObject({ level: "full", percent: 100 });
+		expect(nearLimitNudge(onCredits({ windowUsedMinutes: 360 }, { overflowEnabled: false }), CONFIG, NOW)).toMatchObject({ level: "full" });
+		expect(nearLimitNudge(onCredits({ windowUsedMinutes: 330 }, { enabled: false }), CONFIG, NOW)).toMatchObject({ level: "urgent" });
+	});
+
 	it("follows the server's thresholds", () => {
 		expect(nearLimitNudge(summary({}, { windowUsedMinutes: 280 }), { ...CONFIG, warnPct: 80 }, NOW)).toBeNull();
 		expect(nearLimitNudge(summary({}, { windowUsedMinutes: 300 }), { ...CONFIG, warnPct: 50, urgentPct: 80 }, NOW)).toMatchObject({ level: "urgent" });

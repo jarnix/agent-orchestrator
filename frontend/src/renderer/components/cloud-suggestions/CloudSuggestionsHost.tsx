@@ -12,6 +12,7 @@ import { apiErrorException } from "../../lib/api-error-exception";
 import { aoBridge } from "../../lib/bridge";
 import { useFreeCloud, usePublicFreeCloud } from "../../lib/cloud-free";
 import { useCloudSession } from "../../lib/cloud-session";
+import { cloudSuggestionsFromOffering, parseCloudSuggestionsConfig } from "../../lib/cloud-suggestions/config";
 import { agentRequestsQueryKey, fetchAgentRequests, reportRequestOutcome, reportState } from "../../lib/cloud-suggestions/daemon";
 import { emitSuggestionEvent } from "../../lib/cloud-suggestions/emit";
 import { evaluateSuggestions } from "../../lib/cloud-suggestions/engine";
@@ -159,9 +160,15 @@ export function CloudSuggestionsHost() {
 		return ids;
 	}, [moveTarget, batchMove]);
 
+	// This computer's memory and power are read only while a suggestion could
+	// show (Cloud on here and on the server, the user's switch on) and a local
+	// session runs that one could be about. On macOS a reading runs vm_stat and
+	// sysctl in the main process, so it is not taken every cycle for nothing.
+	const suggestionsOn = cloudEnabled && userEnabled && parseCloudSuggestionsConfig(cloudSuggestionsFromOffering(offering.org?.offering)).enabled;
+	const readsLoad = suggestionsOn && anyLocalRunning;
 	const env: SignalEnvironment = {
-		readSystemLoad,
-		readBattery,
+		readSystemLoad: readsLoad ? readSystemLoad : undefined,
+		readBattery: readsLoad ? readBattery : undefined,
 		workspaces: local.data,
 		projectRepos,
 		movingSessionIds,
@@ -190,8 +197,16 @@ export function CloudSuggestionsHost() {
 
 	const evaluate = useCallback(async () => {
 		const now = Date.now();
+		// The history is the store's own, so it always belongs to the scope read here.
+		const { scope, history: scoped } = useCloudSuggestionsStore.getState();
+		const signals = await readSignals({ ...envRef.current, history: scoped }, { now, cache: cache.current });
+		// Read for another account (it switched while the signals were read): its
+		// history and suggestions are not this account's. The next run reads again.
+		if (useCloudSuggestionsStore.getState().scope !== scope) {
+			again.current = true;
+			return;
+		}
 		const store = useCloudSuggestionsStore.getState();
-		const signals = await readSignals(envRef.current, { now, cache: cache.current });
 		const evaluation = evaluateSuggestions({ now, signals, appShown: store.appShown });
 		store.publish({ visible: evaluation.visible, signals, now });
 

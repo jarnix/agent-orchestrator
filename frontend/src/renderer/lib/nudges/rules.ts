@@ -97,11 +97,27 @@ function future(iso: string | undefined, now: number): boolean {
 	return !Number.isFinite(at) || at > now;
 }
 
-function levelFor(percent: number, config: NudgesConfig): NearLimitLevel | undefined {
+/** The billing summary's usage credits (BillingSummary.credits), read as far as the nudges need them. */
+type CreditsOverflow = { credits?: { enabled?: boolean; overflowEnabled?: boolean; balanceMinutes?: number } };
+
+/**
+ * Past the plan's limit the org's sessions keep running on usage credits:
+ * Continue on credits is on and credits are left (the control plane pauses
+ * them only once the credits run out). Nothing pauses at the limit then.
+ */
+export function runsOnCredits(summary: CloudCpBillingSummary): boolean {
+	const credits = (summary as CloudCpBillingSummary & CreditsOverflow).credits;
+	return credits?.enabled === true && credits.overflowEnabled === true && (credits.balanceMinutes ?? 0) > 0;
+}
+
+function levelFor(percent: number, config: NudgesConfig, onCredits: boolean): NearLimitLevel | undefined {
+	if (percent < config.warnPct) return undefined;
+	// The urgent and full strips say agents pause at the limit, which is not so
+	// on credits: there the strip only says how much of the window is used.
+	if (onCredits) return "warn";
 	if (percent >= 100) return "full";
 	if (percent >= config.urgentPct) return "urgent";
-	if (percent >= config.warnPct) return "warn";
-	return undefined;
+	return "warn";
 }
 
 const LEVEL_RANK: Record<NearLimitLevel, number> = { warn: 1, urgent: 2, full: 3 };
@@ -115,13 +131,14 @@ export function nearLimitNudge(summary: CloudCpBillingSummary | undefined, confi
 	if (!config?.nearLimit || !paysSelfServe(summary) || !summary.usage) return null;
 	const usage = summary.usage;
 	const windowHours = usage.windowHours || summary.limits?.windowHours || 0;
+	const onCredits = runsOnCredits(summary);
 	const candidates = [
 		{ scope: "window" as const, used: usage.windowUsedMinutes, limit: usage.windowLimitMinutes, resetsAt: usage.windowResetsAt },
 		{ scope: "week" as const, used: usage.weeklyUsedMinutes, limit: usage.weeklyLimitMinutes, resetsAt: usage.weeklyResetsAt },
 	].flatMap((window) => {
 		if (!(window.limit > 0) || !Number.isFinite(window.used) || !future(window.resetsAt, now)) return [];
 		const percent = (Math.max(0, window.used) / window.limit) * 100;
-		const level = levelFor(percent, config);
+		const level = levelFor(percent, config, onCredits);
 		return level ? [{ ...window, percent, level }] : [];
 	});
 	const pick = candidates.reduce<(typeof candidates)[number] | undefined>((best, candidate) => {
@@ -132,7 +149,8 @@ export function nearLimitNudge(summary: CloudCpBillingSummary | undefined, confi
 		return candidate.scope === "week" ? candidate : best;
 	}, undefined);
 	if (!pick) return null;
-	const percent = pick.level === "full" ? 100 : Math.min(99, Math.floor(pick.percent));
+	// 100 only once the limit is reached (full, or past it on credits), else at most 99.
+	const percent = pick.percent >= 100 ? 100 : Math.min(99, Math.floor(pick.percent));
 	return {
 		kind: "near_limit",
 		level: pick.level,
