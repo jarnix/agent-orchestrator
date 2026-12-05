@@ -97,17 +97,15 @@ function future(iso: string | undefined, now: number): boolean {
 	return !Number.isFinite(at) || at > now;
 }
 
-/** The billing summary's usage credits (BillingSummary.credits), read as far as the nudges need them. */
-type CreditsOverflow = { credits?: { enabled?: boolean; overflowEnabled?: boolean; balanceMinutes?: number } };
-
 /**
- * Past the plan's limit the org's sessions keep running on usage credits:
- * Continue on credits is on and credits are left (the control plane pauses
- * them only once the credits run out). Nothing pauses at the limit then.
+ * Past the plan's limit the account's sessions keep running on usage
+ * credits: Continue on credits is on and credits are left (the control plane
+ * pauses them only once the credits run out). Nothing pauses at the limit
+ * then. The other side of canContinueOnCredits, which offers turning it on.
  */
 export function runsOnCredits(summary: CloudCpBillingSummary): boolean {
-	const credits = (summary as CloudCpBillingSummary & CreditsOverflow).credits;
-	return credits?.enabled === true && credits.overflowEnabled === true && (credits.balanceMinutes ?? 0) > 0;
+	const credits = summary.credits;
+	return Boolean(credits?.enabled && credits.overflowEnabled && credits.balanceMinutes > 0);
 }
 
 function levelFor(percent: number, config: NudgesConfig, onCredits: boolean): NearLimitLevel | undefined {

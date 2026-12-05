@@ -155,13 +155,20 @@ describe("in-app nudges", () => {
 
 		it("at the limit offers Continue on credits when credits are on, and it turns running on credits on", async () => {
 			const credits = { enabled: true, balance: 12, balanceMinutes: 720, pendingMinutes: 0, overflowEnabled: false, low: false };
-			mocks.client.getBilling.mockResolvedValue(billing({ credits }, { window: 360 }));
+			// The control plane answers with running on credits on once it is turned on.
+			mocks.client.getBilling.mockResolvedValue(billing({ credits: { ...credits, overflowEnabled: true } }, { window: 360 }));
+			mocks.client.getBilling.mockResolvedValueOnce(billing({ credits }, { window: 360 }));
 			mocks.client.setCreditOverflow.mockResolvedValue({ enabled: true });
 			renderWith(<CloudChatNudge shared={false} />);
-			fireEvent.click(await screen.findByRole("button", { name: "Continue on credits" }));
+			expect(await screen.findByRole("button", { name: "Upgrade plan" })).toBeInTheDocument();
+			fireEvent.click(screen.getByRole("button", { name: "Continue on credits" }));
 			await waitFor(() => expect(mocks.client.setCreditOverflow).toHaveBeenCalledWith("org-1", true));
 			expect(events("ao.renderer.nudge_clicked")).toEqual([expect.objectContaining({ action: "continue_on_credits", level: "full" })]);
-			expect(screen.getByRole("button", { name: "Upgrade plan" })).toBeInTheDocument();
+			// On credits the agents keep running past the limit: the strip turns to the
+			// neutral one, which never says they are paused.
+			await waitFor(() => expect(screen.getByTestId("nudge-composer-band")).toHaveAttribute("data-nudge", "info"));
+			expect(screen.getByTestId("nudge-composer-band")).not.toHaveTextContent(/paused/);
+			expect(screen.getByTestId("nudge-composer-band")).toHaveTextContent("You've used 100% of this 6-hour window of cloud time.");
 		});
 
 		it("does not offer Continue on credits once it is on, or with no credits left", async () => {
